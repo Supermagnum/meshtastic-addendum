@@ -309,3 +309,6 @@ Test key only, never use it for real traffic. Private key (seed): bytes `00` to 
 - [APRS specification, weather reports](https://aprs-protocol-specification.pages.dev/markitdown/17-weather-reports)
 - [DATEX II from the Norwegian Public Roads Administration](https://www.vegvesen.no/en/fag/technology/open-data/a-selection-of-open-data/what-is-datex/)
 - [List of DATEX providers](https://github.com/Supermagnum/navi-server/blob/main/docs/datex-providers.md)
+
+
+Filed as issue: https://github.com/meshcore-dev/MeshCore/issues/4238
