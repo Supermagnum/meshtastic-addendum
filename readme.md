@@ -1,32 +1,40 @@
-# Suggested addendum to the Meshtastic packet format: road, traffic and weather information
+# Suggested MeshCore datagram format: road, traffic and weather information
 
-**Status:** suggestion for discussion. Not implemented, and not an official Meshtastic format.
+**Status:** suggestion for discussion. Not implemented, and not an official MeshCore format.
 
 ## Purpose
 
-Relay public road, traffic and weather information over Meshtastic, for use where there is no mobile coverage. Sources can be DATEX II feeds or similar open data from road and weather authorities.
+Relay public road, traffic and weather information over MeshCore, for use where there is no mobile coverage. Sources can be DATEX II feeds or similar open data from road and weather authorities.
 
 Many countries used to send this information over FM (RDS-TMC) or DAB. Where those services have closed, drivers often depend on a phone app and mobile data.
 
-A **bridge** with internet access reads the source, picks out what matters locally, and sends it as compact packets. One or two bridges per area are enough.
+A **bridge** with internet access reads the source, picks out what matters locally, and sends it as compact packets. The existing network of MeshCore repeaters carries them further. One or two bridges per area are enough.
 
 ## Principles
 
-- **Open.** Anyone may read and implement the format. It is sent on a channel with a published name and key.
+- **Open.** Anyone may read and implement the format. It is sent on a public hashtag channel, where the key comes from the name.
 - **GPS positions only.** No location tables are needed, so it works in any country.
 - **Codes, not text.** Each app shows events in the user's own language.
 - **Signed when needed.** A signature shows who sent the information and that it is unchanged. It does not hide anything.
-- **No change to Meshtastic firmware.** The data is an ordinary application payload.
+- **No change to MeshCore firmware.** The data is an ordinary channel datagram. Repeaters forward it without knowing the channel or the format.
+- **Low traffic.** Repeaters are run by volunteers and shared by everyone in the region.
 
-## Where it fits in a Meshtastic packet
+## Where it fits in a MeshCore packet
 
-The format below is the content of `Data.payload` in a broadcast packet.
+The format below is the data part of a channel datagram (`PAYLOAD_TYPE_GRP_DATA`).
 
 | | Value |
 |---|---|
-| Port number, testing | `PRIVATE_APP` (256) |
-| Port number, permanent | One registered in the 64–127 range by pull request to `meshtastic/protobufs` |
-| Maximum payload | 233 bytes |
+| `data_type`, testing | One value in the range `0xFF00`–`0xFFFF`, for example `0xFF60` |
+| `data_type`, permanent | One registered by pull request to `docs/number_allocations.md`. MeshCore requires a working project first |
+| Maximum data | 165 bytes |
+| Channel | Hashtag channel, for example `#roadweather` |
+| Channel key | First 16 bytes of the SHA-256 of the channel name, including `#` |
+| Region (scope) | The smallest region that covers the area, for example a county |
+
+For `#roadweather` the key is `c66c7f0fce856234ff1d176902d7ab9a`.
+
+A bridge sends with the companion command `CMD_SEND_CHANNEL_DATA` (62), with `path_len` set to `0xFF` (flood). Receivers get the data as `RESP_CODE_CHANNEL_DATA_RECV` (27).
 
 All multi-byte numbers are little-endian. A packet holds one kind of record.
 
@@ -40,9 +48,9 @@ All multi-byte numbers are little-endian. A packet holds one kind of record.
 
 | Kind | Record | Size | Max per packet, unsigned | Max per packet, signed |
 |---|---|---|---|---|
-| 1 | Road event at a point | 11 bytes | 20 | 14 |
-| 2 | Road event along a stretch | 17 bytes | 13 | 9 |
-| 3 | Weather observation | 21 bytes | 10 | 7 |
+| 1 | Road event at a point | 11 bytes | 14 | 8 |
+| 2 | Road event along a stretch | 17 bytes | 9 | 5 |
+| 3 | Weather observation | 21 bytes | 7 | 4 |
 
 ## Header (8 bytes)
 
@@ -56,6 +64,8 @@ All multi-byte numbers are little-endian. A packet holds one kind of record.
 Example: Norway is 578. Provider 1 gives `578 × 64 + 1 = 36993`.
 
 Two bridges relaying the same data use the same `source`, so receivers can remove duplicates.
+
+MeshCore nodes drop a packet that is identical to one they have already seen. `time` must therefore be new in every packet, also when events are repeated.
 
 ## Position (6 bytes)
 
@@ -129,11 +139,11 @@ This suggestion keeps these ideas from APRS:
 
 It differs in three ways: binary instead of text, metric units, and extra fields for roads. The APRS example takes 60 bytes. A record here takes 21, with more fields.
 
-### What Meshtastic already has
+### What MeshCore already has
 
-Meshtastic telemetry (`EnvironmentMetrics`) carries weather measured by **the sending node itself**. A node with its own sensors should keep using that.
+MeshCore sensor nodes can report weather in the CayenneLPP format. That is a node's **own** measurements, sent to those who ask for or subscribe to them. A node with its own sensors should keep using that.
 
-It has no field for the position or age of the measurement, so it does not suit a bridge that relays many stations. That is what this record is for.
+It is not a broadcast from a bridge that relays many stations. That is what this record is for.
 
 ### Record
 
@@ -171,6 +181,7 @@ Weather warnings that affect driving, such as strong wind, are sent as road even
 - Algorithm: Ed25519.
 - Signed data: the ASCII text `mesh-road-weather-v1`, followed by the header and all records.
 - The signature is placed last, and bit 4 of `type` is set.
+- The bridge can sign with its own key, or with its node's MeshCore identity. The companion commands `CMD_SIGN_START`, `CMD_SIGN_DATA` and `CMD_SIGN_FINISH` (33–35) do the latter.
 - Each bridge publishes its public key. Apps link the key to a `source`.
 - Every packet is signed separately, so a lost packet does not affect the others.
 
@@ -183,53 +194,70 @@ Receivers should:
 
 A signature does not protect against jamming or someone filling the channel.
 
-### Why not Meshtastic's built-in signature?
+### Why a separate signature?
 
-Firmware 2.8 can sign broadcast packets itself (`xeddsa_signature`), and that would be the better solution in time. Two things stand in the way today:
+MeshCore signs adverts, but not channel datagrams. A datagram does not show who sent it either, and anyone who knows the channel name can send on it. Without this signature, false events cannot be told from real ones.
 
-- It is off by default.
-- Relays with firmware older than 2.8 remove the signature.
+## Users of the regular MeshCore app
 
-On a mesh where all relays run 2.8 or later, a bridge can use the built-in signature and leave out this one. The payload must then be at most 165 bytes on port 256, or the firmware sends the packet unsigned.
+The regular app cannot show this format. For serious events, such as closed roads, a bridge can also send an ordinary text message on the same channel, for example:
 
-## Users of the regular Meshtastic app
+```text
+Rv 3 closed: landslide. Expected to open 18:00. 61.5000, 11.2500
+```
 
-The regular app cannot show this format. For serious events, such as closed roads, a bridge can also send a standard Meshtastic waypoint. It has a position, an expiry time, a name (30 characters) and a description (100 characters), and appears on the map for everyone on the channel.
-
-Each waypoint takes a whole packet, so use this sparingly.
+Everyone who has added the channel can read it. The text and the sender's name share 160 characters. Each message takes a whole packet and is not signed, so use this sparingly.
 
 ## Airtime
 
-Calculated time for one transmission. Every node that relays the packet uses the same again.
+Calculated time for one transmission with a region set. "After 3 hops" includes the path that repeaters add, with 2-byte path hashes. **Every repeater that forwards the packet uses the same time again.**
 
-| Signed packet | Payload | LongFast | SF8, 62.5 kHz, CR 4/5 |
-|---|---|---|---|
-| 1 road event | 83 bytes | 1.1 s | 0.7 s |
-| 5 road events | 127 bytes | 1.4 s | 0.9 s |
-| 14 road events | 226 bytes | 2.1 s | 1.4 s |
-| 7 weather stations | 219 bytes | 2.1 s | 1.4 s |
+| Signed packet | Data | SF8, 62.5 kHz, CR 4/8, from the bridge | Same, after 3 hops | SF7, 62.5 kHz, CR 4/5, after 3 hops |
+|---|---|---|---|---|
+| 1 road event | 83 bytes | 1.1 s | 1.1 s | 0.4 s |
+| 3 road events | 105 bytes | 1.2 s | 1.3 s | 0.5 s |
+| 5 road events | 127 bytes | 1.5 s | 1.5 s | 0.6 s |
+| 8 road events | 160 bytes | 1.7 s | 1.8 s | 0.7 s |
+| 5 road stretches | 157 bytes | 1.6 s | 1.7 s | 0.6 s |
+| 4 weather stations | 156 bytes | 1.6 s | 1.7 s | 0.6 s |
 
-Suggested limits for each bridge:
+SF8 with CR 4/8 is used in Norway and SF7 with CR 4/5 in the Netherlands.
 
-| Traffic | Limit |
-|---|---|
-| Reading the source | As often as the source allows, for example every 60 s |
-| New, changed or cancelled events | At most one packet every 5 minutes |
-| Repeating active events | At most one packet every 15 minutes |
-| Weather | At most one packet every 30 minutes |
+Suggested limits, for the area as a whole. The last column assumes full packets at the Norwegian settings. It shows the share of each repeater's allowance at 10 % duty cycle, which is 360 s per hour.
 
-- Send only events and stations within the area the mesh covers.
+| Traffic | Limit | Share of each repeater's allowance |
+|---|---|---|
+| Reading the source | As often as the source allows, for example every 60 s | 0 % |
+| New, changed or cancelled events | At most one packet every 10 minutes | 3.0 % |
+| Repeating active events | At most one packet every 30 minutes | 1.0 % |
+| Weather | At most one packet every 60 minutes | 0.5 % |
+| **Total** | | **About 4.5 %** |
+
+A full packet every 60 seconds would take about 30 %, which is too much for a shared network.
+
+- A new road closure may be sent at once.
+- Send only events and stations within the region used.
 - Send the most serious events first. Leave out long-term road works if space is short.
 - With two bridges in the same area, the second should stay silent while it hears the first.
 - Follow the local duty-cycle rules.
+- Ask the repeater owners in the region before starting a bridge.
 
-## Relaying by other nodes
+## Forwarding by repeaters
 
-Nodes with the default rebroadcast mode (`ALL`) relay these packets, even without knowing the format or the channel. Nodes set to `CORE_PORTNUMS_ONLY` that have the channel will ignore them, because the port number is not a core one.
+- Only repeaters forward packets. Ordinary companion nodes do not, so coverage depends on how well the repeaters are linked.
+- Repeaters forward the packet if they accept its region. They do not need the channel key.
+- Packets without a region may be limited to a few hops or dropped, depending on each repeater's settings. A bridge should always set a region.
+- All nodes must use the same radio settings as the local network. In Norway that is 869.618 MHz, 62.5 kHz, SF8, CR 4/8.
+
+## Existing format: Road Events
+
+MeshCore already has a registered format for road reports, Road Events (`0x0150`), used by Roadstr and Roadbeacon on the channel `#roadstr`. It carries reports and votes from drivers, signed by each author, with one report of 117–163 bytes per packet.
+
+This suggestion is for another use: many events at once from an official source, at 11 bytes each. The two can be used side by side, and an app can show both.
 
 ## Example packets
 
-All values are hexadecimal and use `source` 36993 and time 2026-12-28 12:00:00 UTC.
+These show the data part of the datagram. All values are hexadecimal and use `source` 36993 and time 2026-12-28 12:00:00 UTC.
 
 **Road event, unsigned (19 bytes):** landslide, road closed, both directions, 61.5° N 11.25° E, expires after 6 hours.
 
@@ -265,16 +293,19 @@ Test key only, never use it for real traffic. Private key (seed): bytes `00` to 
 
 ## Open questions
 
-1. Should the records be fixed binary, as here, or protobuf, as most Meshtastic messages are? Protobuf is easier to extend but takes more space.
-2. Which channel name and key should be used, and should they be the same in all countries?
+1. Is a separate format wanted, or should Road Events be extended to cover official sources?
+2. Which channel name should be used, and should it be the same in all countries?
 3. Who assigns provider numbers and publishes the public keys?
 4. Do the terms of each data source allow relaying by radio, and how should the source be credited?
-5. Should the same payload also be used over MeshCore? The limit there is 165 bytes, which leaves room for 8 signed road events.
+5. What do repeater owners consider an acceptable amount of traffic?
+6. Should the same data also be sent over Meshtastic? The records and signature can be the same. Packets there can be larger, up to 233 bytes, so a packet meant for both must stay within 165 bytes.
 
 ## References
 
-- [Meshtastic protobuf definitions](https://github.com/meshtastic/protobufs)
-- [Meshtastic firmware](https://github.com/meshtastic/firmware)
+- [MeshCore firmware and documentation](https://github.com/meshcore-dev/MeshCore), checked at v1.19.0
+- [MeshCore data type allocations](https://github.com/meshcore-dev/MeshCore/blob/main/docs/number_allocations.md)
+- [Road Events format](https://github.com/jooray/roadbeacon/blob/main/nips/road-events.md)
+- [Norwegian MeshCore settings, LA3T](https://www.la3t.no/meshcore/)
 - [APRS specification, weather reports](https://aprs-protocol-specification.pages.dev/markitdown/17-weather-reports)
 - [DATEX II from the Norwegian Public Roads Administration](https://www.vegvesen.no/en/fag/technology/open-data/a-selection-of-open-data/what-is-datex/)
 - [List of DATEX providers](https://github.com/Supermagnum/navi-server/blob/main/docs/datex-providers.md)
